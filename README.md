@@ -1,146 +1,104 @@
-# 🏭 Agentic RAG System for Manufacturing
+# Agentic-RAG
 
-An intelligent document Q&A system built for manufacturing environments. Upload equipment manuals, safety procedures, and maintenance logs, then ask questions in natural language.
+Document Q&A service for manufacturing manuals, SOPs, and spreadsheets using a `Router -> Retriever -> Generator` pipeline built with FastAPI (native SSE), Streamlit, Milvus Lite, and Gemini.
 
-## ✨ Features
+[![CI](https://github.com/ahadkhan9/Agentic-RAG/actions/workflows/ci.yml/badge.svg)](https://github.com/ahadkhan9/Agentic-RAG/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10–3.13](https://img.shields.io/badge/python-3.10--3.13-blue.svg)](pyproject.toml)
 
-- **Multi-format Document Ingestion**: PDF, DOCX, Excel, PowerPoint, TXT
-- **Agentic Query Processing**: Router → Retriever → Generator pipeline
-- **Smart Query Decomposition**: Breaks complex questions into sub-queries
-- **Source Citations**: Every answer includes document references with page numbers
-- **Local-First**: Runs completely offline with Ollama + Milvus Lite
+## Quickstart
 
-## 🛠️ Tech Stack
-
-| Component | Technology |
-|-----------|------------|
-| Vector DB | Milvus Lite (file-based, no Docker needed) |
-| Embeddings | sentence-transformers (all-MiniLM-L6-v2) |
-| LLM | Ollama (qwen3:8b) / Gemini API |
-| Backend | FastAPI |
-| UI | Streamlit |
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Python 3.10+
-- Ollama (optional, for local LLM)
-
-### 1. Clone and Setup
+Requires Python 3.10–3.13, [`uv`](https://docs.astral.sh/uv/), and a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```bash
-git clone https://github.com/ahadkhan9/Agentic-RAG.git
-cd Agentic-RAG
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+git clone https://github.com/ahadkhan9/Agentic-RAG.git && cd Agentic-RAG
+uv sync --group dev --no-install-project && cp .env.example .env
+uv run --no-sync uvicorn api:app --reload
 ```
 
-### 2. Configure Environment
+To run the Streamlit UI in a second terminal:
 
 ```bash
-cp .env.example .env
-# Edit .env to set your LLM provider and API keys
+uv run --no-sync streamlit run app.py
 ```
 
-### 3. (Optional) Start Ollama for Local LLM
+Or run both together in Docker (`docker build -t agentic-rag . && docker run -p 8000:8000 -p 8501:8501 agentic-rag`).
 
-```bash
-ollama pull qwen3:8b
-ollama serve
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Streamlit UI (app.py)"] --> Orch["Orchestrator (agents/orchestrator.py)"]
+    API["FastAPI + SSE (api.py)"] --> Orch
+    Orch --> Router["Router (agents/router.py)"]
+    Router -->|intent + sub-queries| Ret["Retriever (agents/retriever.py)"]
+    Ret --> Milvus[("Milvus Lite (milvus_data.db)")]
+    Ret --> Gen["Generator (agents/generator.py)"]
+    Gen --> Gemini["Gemini API (LLM + Embeddings)"]
+    Ingest["Loader & Chunker (ingestion/)"] --> Reg[("JSON Registry (data/doc_registry.json)")]
+    Ingest --> Milvus
 ```
 
-### 4. Run the Application
+Query flow (`agents/orchestrator.py`):
+1. **Router** (`agents/router.py`) calls Gemini to classify each query into one of six intents: `retrieval`, `summary`, `comparison`, `synthesis`, `direct`, or `clarify` (falling back to `retrieval` on invalid JSON).
+2. **Retriever** (`agents/retriever.py`) runs a single intent-matched Milvus Lite dense cosine search (`gemini-embedding-001`, 3072 dims by default) with neighbor expansion, optional `file_type` filtering, or full-document fetch for summaries.
+3. **Generator** (`agents/generator.py`) wraps escaped `<user_query>` input and generates blocking or streamed answers (`gemini-3.1-flash-lite-preview` by default). Summaries over 30 chunks use map-reduce batching.
 
-**Option A: Streamlit UI**
-```bash
-streamlit run app.py
-```
+## API Endpoints
 
-**Option B: FastAPI Backend**
-```bash
-uvicorn api:app --reload
-```
+| Method | Endpoint | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/` | Public | Health check (`status`, `service`, `version`) |
+| `POST` | `/ingest` | Gemini key (+ `RAG_API_KEY` if set) | Upload & index PDF, DOCX, XLSX, XLS, PPTX, or TXT |
+| `POST` | `/query` | Gemini key (+ `RAG_API_KEY` if set) | Blocking Q&A returning `intent`, `response`, `citations`, `sub_queries` |
+| `POST` | `/query/stream` | Gemini key (+ `RAG_API_KEY` if set) | Native FastAPI SSE stream emitting `meta`, `token`, and `done` events |
+| `GET` | `/documents` | `RAG_API_KEY` if set | List registered documents from `data/doc_registry.json` |
+| `GET` | `/stats` | `RAG_API_KEY` if set | Milvus collection existence and entity count |
+| `DELETE` | `/reset` | `RAG_API_KEY` if set | Drop collection, clear document registry, and delete uploaded files |
 
-The app uses **Milvus Lite** which automatically creates a local `milvus_data.db` file - no Docker or separate database setup needed!
+Auth headers:
+- **`X-RAG-API-Key: <key>`** or **`Authorization: Bearer <key>`** — optional server access key controlled by `RAG_API_KEY`. Leave unset for local dev; **set it before exposing the API beyond localhost**.
+- **`X-API-Key: <gemini-key>`** — per-request Gemini API key (falls back to `GOOGLE_API_KEY` env var if omitted).
 
-## 📁 Project Structure
-
-```
-agentic-rag/
-├── app.py              # Streamlit UI
-├── api.py              # FastAPI backend
-├── config.py           # Configuration
-├── agents/
-│   ├── router.py       # Intent classification
-│   ├── retriever.py    # Document search
-│   ├── generator.py    # Response generation
-│   └── orchestrator.py # Agent coordination
-├── ingestion/
-│   ├── loader.py       # Document parsing
-│   └── chunker.py      # Text chunking
-├── vectordb/
-│   └── milvus_client.py # Milvus Lite operations
-└── data/
-    └── samples/        # Sample manufacturing docs
-```
-
-## 🔧 API Endpoints
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/query` | Ask a question |
-| POST | `/ingest` | Upload a document |
-| GET | `/documents` | List uploaded documents |
-| GET | `/stats` | Get collection stats |
-| DELETE | `/reset` | Reset the database |
-
-### Example Query
+Example query:
 
 ```bash
 curl -X POST http://localhost:8000/query \
   -H "Content-Type: application/json" \
-  -d '{"query": "What is the maintenance procedure for Pump A?"}'
+  -H "X-API-Key: $GOOGLE_API_KEY" \
+  -d '{"query": "What is the LOTO procedure for maintenance?", "top_k": 5}'
 ```
 
-## 🎯 Key Design Decisions
+## Module Overview
 
-### 1. Agentic Architecture
-The system uses a three-agent pipeline:
-- **Router**: Classifies intent (retrieval/direct/multi-part)
-- **Retriever**: Searches documents with semantic similarity
-- **Generator**: Creates responses with mandatory citations
+- `api.py` — FastAPI app, CORS, optional `RAG_API_KEY` middleware, bounded upload validation, native SSE streaming
+- `app.py` — Streamlit chat UI (`@st.fragment` streaming, HTML-escaped cards, deduplicated uploads per session)
+- `config.py` — Env-backed dataclass configuration
+- `utils.py` — Per-request `google-genai` client factory, API key format check, exponential backoff retry
+- `agents/` — `router.py`, `retriever.py`, `generator.py`, `orchestrator.py`
+- `ingestion/` — `loader.py` (PDF, DOCX, XLSX/XLS, PPTX, TXT) and `chunker.py` (sentence-aware + table chunking)
+- `vectordb/` — `milvus_client.py` (Milvus Lite dense cosine search + sanitized filter helpers) and `doc_registry.py` (JSON metadata store)
+- `data/samples/` — 10 sample manufacturing documents (PDF, DOCX, XLSX, PPTX, TXT)
+- `docs/system-design.pdf` — Earlier design snapshot (predates the Gemini-only v3 implementation; kept for reference)
+- `tests/` — Key-free `pytest` unit and FastAPI `TestClient` suite
 
-### 2. Manufacturing-Focused
-- Sample data includes equipment inventories, maintenance manuals, and safety SOPs
-- Citations include page numbers for audit trails
-- Supports terminology like LOTO, PPE, and equipment IDs
+## Scope & Limits
 
-### 3. On-Premise Capable
-- Ollama integration for air-gapped deployments
-- Milvus Lite runs as a local file (no Docker needed)
-- All processing happens on-device
+- **Cloud LLM only:** This codebase uses the Gemini API (`google-genai`) for both generation and embeddings. There is no Ollama, local LLM, or `sentence-transformers` integration in the code today.
+- **Dense search only:** Retrieval uses Milvus Lite dense cosine similarity (`IVF_FLAT`). BM25, hybrid search, and reranking are not implemented.
+- **Sequential routing, not an autonomous agent loop:** The router runs one LLM classification call and dispatches to Python functions. There is no tool-calling loop, reflection, or retry-with-critique.
+- **Unverified citations:** Returned citations list the retrieved chunks sent to the model (and SSE emits them in `meta` before tokens stream). The code does not verify whether each sentence in the generated answer is entailed by its cited chunk.
+- **Single-process local storage:** Milvus Lite (`milvus_data.db`) and `data/doc_registry.json` are file-backed and suited for single-worker local or small-container deployments, not horizontally scaled production clusters.
+- **Auth defaults:** When `RAG_API_KEY` is unset, `/documents`, `/stats`, and `/reset` are open for local development. Always set `RAG_API_KEY` and explicit `ALLOWED_ORIGINS` before deploying remotely.
+- **API key check is format-only:** `validate_api_key()` checks Gemini key shape (`AIza` + 35 chars); actual validity is checked by the Gemini API on call.
+- **No eval benchmarks:** No accuracy or latency benchmark suite is shipped in this repository.
 
-## 📊 Sample Queries
+## Development
 
-Try these with the sample data:
+```bash
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync pytest
+```
 
-1. "What is the LOTO procedure for maintenance?"
-2. "What equipment is in Building 1?"
-3. "What are the pressure settings for Pump A?"
-4. "What PPE is required for hydraulic maintenance?"
-
-## 🔒 Security Considerations
-
-- Documents stay on your infrastructure
-- No data sent to external services (when using Ollama)
-- Suitable for sensitive manufacturing documentation
-
-## 📝 License
-
-MIT License
+See [CONTRIBUTING.md](CONTRIBUTING.md) for PR guidelines and good first issues. Licensed under the [MIT License](LICENSE).
