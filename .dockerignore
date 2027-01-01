@@ -1,0 +1,26 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# VCS & local Python tooling
+.git
+.venv
+**/__pycache__
+**/*.py[cod]
+**/*$py.class
+.pytest_cache
+.ruff_cache
+
+# Runtime data & logs
+milvus_data.db*
+data/uploads
+data/doc_registry.json
+data/doc_registry.json.tmp
+logs
+*.log
+
+# Non-runtime repo assets
+tests
+.github
+docs

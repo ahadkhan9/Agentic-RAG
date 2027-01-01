@@ -327,16 +327,34 @@ def render_sidebar():
             if st.button("Load Samples", use_container_width=True):
                 sample_dir = Path("data/samples")
                 if sample_dir.exists():
+                    existing_names = {d.filename for d in list_registered_docs()}
                     loaded = 0
+                    skipped = 0
                     failed = 0
-                    for sample_file in sample_dir.iterdir():
-                        if sample_file.suffix.lower() in ALLOWED_EXTENSIONS:
+                    for sample_file in sorted(sample_dir.iterdir()):
+                        if (
+                            sample_file.is_file()
+                            and sample_file.suffix.lower() in ALLOWED_EXTENSIONS
+                        ):
+                            file_bytes = sample_file.read_bytes()
+                            file_key = (
+                                sample_file.name,
+                                hashlib.sha256(file_bytes).hexdigest(),
+                            )
+                            if (
+                                file_key in st.session_state.ingested_files
+                                or sample_file.name in existing_names
+                            ):
+                                skipped += 1
+                                continue
                             try:
                                 ingest_document(
                                     str(sample_file),
                                     api_key=st.session_state.api_key,
                                     metrics=st.session_state.metrics,
                                 )
+                                st.session_state.ingested_files.add(file_key)
+                                existing_names.add(sample_file.name)
                                 loaded += 1
                             except Exception as exc:
                                 failed += 1
@@ -345,8 +363,13 @@ def render_sidebar():
                                 )
                     if failed:
                         st.warning(f"Failed to load {failed} sample file(s).")
-                    if loaded > 0:
-                        st.success(f"Loaded {loaded}")
+                    if skipped and loaded == 0 and failed == 0:
+                        st.info(f"All {skipped} sample file(s) are already loaded.")
+                    elif loaded > 0:
+                        msg = f"Loaded {loaded}"
+                        if skipped:
+                            msg += f" ({skipped} skipped)"
+                        st.success(msg)
                         st.session_state.documents_loaded = True
                         st.rerun()
         with col2:

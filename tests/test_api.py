@@ -152,6 +152,15 @@ def test_ingest_validates_extension_size_and_path_traversal(client: TestClient) 
     )
     assert bad_ext.status_code == 400
 
+    legacy_xls = client.post(
+        "/ingest",
+        files={"file": ("legacy.xls", b"fake xls", "application/vnd.ms-excel")},
+        headers=headers,
+    )
+    assert legacy_xls.status_code == 400
+    assert ".xls" in legacy_xls.json()["detail"]
+    assert ".xlsx" in legacy_xls.json()["detail"]
+
     oversized = client.post(
         "/ingest",
         files={"file": ("big.txt", b"a" * 2048, "text/plain")},
@@ -191,3 +200,41 @@ def test_reset_clears_collection_registry_and_uploads(client: TestClient) -> Non
     fake_milvus.delete_collection.assert_called_once()
     mock_clear.assert_called_once()
     assert not uploaded.exists()
+
+
+def test_query_stream_emits_error_event_instead_of_dropping(client: TestClient) -> None:
+    headers = {"X-API-Key": VALID_GEMINI_KEY}
+
+    # Failure during route/retrieve setup
+    with patch("api.process_query_stream", side_effect=RuntimeError("boom secret")):
+        resp = client.post("/query/stream", json={"query": "Status?"}, headers=headers)
+    assert resp.status_code == 200
+    assert "event: error" in resp.text
+    assert "Internal streaming error." in resp.text
+    assert "boom secret" not in resp.text
+    assert "event: done" not in resp.text
+
+    # ValueError exposes safe validation detail
+    with patch("api.process_query_stream", side_effect=ValueError("Query cannot be empty.")):
+        resp = client.post("/query/stream", json={"query": "Status?"}, headers=headers)
+    assert resp.status_code == 200
+    assert "event: error" in resp.text
+    assert "Query cannot be empty." in resp.text
+    assert "event: done" not in resp.text
+
+    # Failure mid-stream after meta + partial token
+    sctx = StreamContext(intent=QueryIntent.RETRIEVAL, citations=[], sub_queries=None)
+
+    def _failing_tokens():
+        yield "Partial "
+        raise RuntimeError("upstream reset")
+
+    with patch("api.process_query_stream", return_value=(sctx, _failing_tokens())):
+        resp = client.post("/query/stream", json={"query": "Status?"}, headers=headers)
+    assert resp.status_code == 200
+    assert "event: meta" in resp.text
+    assert "data: Partial " in resp.text
+    assert "event: error" in resp.text
+    assert "Internal streaming error." in resp.text
+    assert "upstream reset" not in resp.text
+    assert "event: done" not in resp.text

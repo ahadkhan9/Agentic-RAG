@@ -18,7 +18,7 @@ Pipeline flow: `api.py` / `app.py` -> `agents/orchestrator.py` -> `agents/router
 | `agents/retriever.py` | Milvus dense cosine search, neighbor expansion, multi-query dedup, context/citation formatting |
 | `agents/generator.py` | Escaped `<user_query>` prompts, RAG/summary (map-reduce >30 chunks)/comparison/synthesis generation |
 | `agents/orchestrator.py` | Single-pass dispatch (`_resolve` runs only the retrieval strategy needed by the chosen intent) |
-| `ingestion/loader.py` | PDF (`max_doc_pages` enforced), DOCX (safe heading regex), XLSX/XLS, PPTX, TXT extraction |
+| `ingestion/loader.py` | PDF (`max_doc_pages` enforced), DOCX (safe heading regex), XLSX, PPTX, TXT extraction |
 | `ingestion/chunker.py` | Bounded sentence-aware text chunker (`0 <= overlap < chunk_size`) + header-preserving table chunker |
 | `vectordb/milvus_client.py` | Thread-safe Milvus Lite handle (no stored API keys), sanitized scalar filter helpers |
 | `vectordb/doc_registry.py` | Lock-guarded, atomically persisted JSON document registry cleared on reset |

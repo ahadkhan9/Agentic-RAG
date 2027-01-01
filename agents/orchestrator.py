@@ -194,6 +194,8 @@ def process_query(
         )
 
     if resolved.intent == QueryIntent.COMPARISON and len(resolved.concepts) >= 2:
+        if not resolved.context_a.strip() and not resolved.context_b.strip():
+            return _no_results(query, resolved.intent)
         r = generate_comparison(
             resolved.context_a,
             resolved.context_b,
@@ -286,6 +288,8 @@ def process_query_stream(
         )
 
     if resolved.intent == QueryIntent.COMPARISON and len(resolved.concepts) >= 2:
+        if not resolved.context_a.strip() and not resolved.context_b.strip():
+            return sctx, _yield_no_results()
         return sctx, stream_comparison(
             resolved.context_a,
             resolved.context_b,

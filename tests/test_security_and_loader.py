@@ -9,7 +9,7 @@ from docx import Document as DocxDocument
 
 from api import resolve_safe_upload_path, sanitize_upload_filename
 from config import DEFAULT_ALLOWED_ORIGINS, config, parse_allowed_origins
-from ingestion.loader import load_docx, load_pdf
+from ingestion.loader import clean_text, load_document, load_docx, load_pdf
 from vectordb import doc_registry
 
 
@@ -123,3 +123,54 @@ def test_doc_registry_persists_and_clears(tmp_path: Path, monkeypatch: pytest.Mo
     doc_registry.clear_registry()
     assert not reg_file.exists()
     assert doc_registry.list_documents() == []
+
+
+def test_xls_is_rejected_with_clear_message(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"\.xls.*xlsx"):
+        sanitize_upload_filename("legacy.xls")
+
+    legacy_file = tmp_path / "legacy.xls"
+    legacy_file.write_bytes(b"fake xls")
+    with pytest.raises(ValueError, match=r"\.xls.*xlsx"):
+        load_document(str(legacy_file))
+
+
+def test_clean_text_preserves_sop_metadata_inline_text_and_numbers() -> None:
+    raw = "\n".join(
+        [
+            "Page 3 of 12",
+            "- 3 -",
+            "Confidential",
+            "Internal Use Only",
+            "Draft",
+            "Copyright © 2026 Acme Manufacturing",
+            "Document ID: SOP-1042",
+            "Revision: 3.2",
+            "150",
+            "Keep confidential vendor specs locked in cabinet B.",
+            "See Page 2 of 10 for the wiring diagram.",
+            "Status: Draft review required before shutdown.",
+            "Section 4 mentions INTERNAL USE ONLY labeling.",
+        ]
+    )
+
+    cleaned = clean_text(raw)
+
+    assert "Document ID: SOP-1042" in cleaned
+    assert "Revision: 3.2" in cleaned
+    assert "\n150\n" in cleaned
+    assert "Keep confidential vendor specs locked in cabinet B." in cleaned
+    assert "See Page 2 of 10 for the wiring diagram." in cleaned
+    assert "Status: Draft review required before shutdown." in cleaned
+    assert "Section 4 mentions INTERNAL USE ONLY labeling." in cleaned
+
+    for removed in (
+        "Page 3 of 12",
+        "- 3 -",
+        "Copyright © 2026 Acme Manufacturing",
+    ):
+        assert removed not in cleaned
+    assert not any(
+        line.strip().lower() in {"confidential", "internal use only", "draft"}
+        for line in cleaned.splitlines()
+    )

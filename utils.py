@@ -52,7 +52,7 @@ def get_gemini_client(api_key: Optional[str] = None) -> genai.Client:
     key = api_key or config.google_api_key
     if not key:
         raise ValueError(
-            "No Gemini API key provided. Please enter your API key on the landing page."
+            "No Gemini API key provided. Pass X-API-Key, set GOOGLE_API_KEY, or enter it in the UI."
         )
     return genai.Client(api_key=key)
 

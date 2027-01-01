@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agents.generator import _wrap_user_query, generate_summary
-from agents.orchestrator import _resolve
+from agents.generator import _build_comparison_prompt, _wrap_user_query, generate_summary
+from agents.orchestrator import _resolve, process_query, process_query_stream
 from agents.retriever import (
     Citation,
     RetrievalResult,
@@ -15,6 +15,8 @@ from agents.retriever import (
     retrieve_documents,
 )
 from agents.router import QueryIntent
+from config import config
+from utils import get_gemini_client
 from vectordb.milvus_client import (
     MilvusClient,
     build_eq_filter,
@@ -170,3 +172,50 @@ def test_resolve_summary_does_not_run_redundant_vector_search() -> None:
     assert resolved.intent is QueryIntent.SUMMARY
     mock_sum.assert_called_once_with("doc1")
     mock_neighbors.assert_not_called()
+
+
+def test_comparison_empty_results_returns_no_results_without_llm_call() -> None:
+    with (
+        patch("agents.orchestrator.list_registered_docs", return_value=[]),
+        patch(
+            "agents.orchestrator.route_query",
+            return_value=(QueryIntent.COMPARISON, ["Compare A and B"], ["Pump A", "Pump B"]),
+        ),
+        patch("agents.orchestrator.retrieve_for_comparison", return_value=([], [])),
+        patch("agents.orchestrator.generate_comparison") as mock_gen,
+        patch("agents.orchestrator.stream_comparison") as mock_stream,
+    ):
+        blocking = process_query("Compare Pump A and Pump B", api_key="k")
+        sctx, token_gen = process_query_stream("Compare Pump A and Pump B", api_key="k")
+        streamed_text = "".join(token_gen)
+
+    mock_gen.assert_not_called()
+    mock_stream.assert_not_called()
+    assert blocking.intent is QueryIntent.COMPARISON
+    assert blocking.citations == []
+    assert "couldn't find relevant information" in blocking.response.lower()
+    assert sctx.intent is QueryIntent.COMPARISON
+    assert sctx.citations == []
+    assert "couldn't find relevant information" in streamed_text.lower()
+
+
+def test_comparison_prompt_marks_missing_side_explicitly() -> None:
+    prompt = _build_comparison_prompt(
+        context_a="[Source 1: pump.pdf] Centrifugal pump info.",
+        context_b="",
+        concept_a="Pump A",
+        concept_b="Pump B",
+        query="Compare Pump A and Pump B",
+    )
+    assert "(No relevant excerpts found in the uploaded documents.)" in prompt
+    assert "do not invent details" in prompt.lower()
+
+
+def test_get_gemini_client_missing_key_message_is_api_and_ui_accurate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "google_api_key", "")
+    with pytest.raises(ValueError, match="X-API-Key") as exc_info:
+        get_gemini_client(None)
+    assert "GOOGLE_API_KEY" in str(exc_info.value)
+    assert "landing page" not in str(exc_info.value).lower()

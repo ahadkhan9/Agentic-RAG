@@ -47,18 +47,14 @@ class DocumentChunk:
     content_type: str = "text"  # text, table, list, heading
 
 
-# Common header/footer patterns to remove
+# Common standalone header/footer/watermark lines to remove (keep inline prose & SOP metadata)
 NOISE_PATTERNS = [
-    r"Page \d+ of \d+",  # Page X of Y
-    r"^\s*\d+\s*$",  # Standalone page numbers
-    r"Confidential.*?(?=\n|$)",  # Confidentiality notices
-    r"Copyright ©.*?(?=\n|$)",  # Copyright notices
-    r"^\s*-\s*\d+\s*-\s*$",  # Page markers like "- 5 -"
-    r"Document ID:?\s*[\w-]+",  # Document IDs
-    r"Revision:?\s*[\d.]+",  # Revision numbers
-    r"^\s*Draft\s*$",  # Draft watermarks
-    r"CONFIDENTIAL",  # All caps confidential
-    r"INTERNAL USE ONLY",  # Internal notices
+    r"^[ \t]*Page \d+ of \d+[ \t]*$",  # Standalone "Page X of Y" line
+    r"^[ \t]*-[ \t]*\d+[ \t]*-[ \t]*$",  # Standalone page markers like "- 5 -"
+    r"^[ \t]*Copyright[ \t]*©[^\n]*$",  # Standalone copyright footer line
+    r"^[ \t]*Confidential(?:[ \t]*[-–—|][ \t]*Do Not Distribute)?[ \t]*$",  # Standalone watermark
+    r"^[ \t]*Internal Use Only[ \t]*$",  # Standalone internal watermark
+    r"^[ \t]*Draft[ \t]*$",  # Standalone draft watermark
 ]
 
 
@@ -450,10 +446,12 @@ def load_document(file_path: str) -> list[DocumentChunk]:
         ".pdf": load_pdf,
         ".docx": load_docx,
         ".xlsx": load_excel,
-        ".xls": load_excel,
         ".pptx": load_pptx,
         ".txt": load_text,
     }
+
+    if ext == ".xls":
+        raise ValueError("Unsupported file type: .xls (please convert to .xlsx).")
 
     loader = loaders.get(ext)
     if loader is None:

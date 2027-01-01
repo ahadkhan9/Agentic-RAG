@@ -38,6 +38,3 @@ logs/
 milvus_data.db
 milvus_data.db.lock
 *.milvus_data.db.lock
-
-# Docker
-.dockerignore

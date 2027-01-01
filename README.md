@@ -49,9 +49,9 @@ Query flow (`agents/orchestrator.py`):
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/` | Public | Health check (`status`, `service`, `version`) |
-| `POST` | `/ingest` | Gemini key (+ `RAG_API_KEY` if set) | Upload & index PDF, DOCX, XLSX, XLS, PPTX, or TXT |
+| `POST` | `/ingest` | Gemini key (+ `RAG_API_KEY` if set) | Upload & index PDF, DOCX, XLSX, PPTX, or TXT |
 | `POST` | `/query` | Gemini key (+ `RAG_API_KEY` if set) | Blocking Q&A returning `intent`, `response`, `citations`, `sub_queries` |
-| `POST` | `/query/stream` | Gemini key (+ `RAG_API_KEY` if set) | Native FastAPI SSE stream emitting `meta`, `token`, and `done` events |
+| `POST` | `/query/stream` | Gemini key (+ `RAG_API_KEY` if set) | Native FastAPI SSE stream emitting `meta`, `token`, `done`, and `error` events |
 | `GET` | `/documents` | `RAG_API_KEY` if set | List registered documents from `data/doc_registry.json` |
 | `GET` | `/stats` | `RAG_API_KEY` if set | Milvus collection existence and entity count |
 | `DELETE` | `/reset` | `RAG_API_KEY` if set | Drop collection, clear document registry, and delete uploaded files |
@@ -76,7 +76,7 @@ curl -X POST http://localhost:8000/query \
 - `config.py` — Env-backed dataclass configuration
 - `utils.py` — Per-request `google-genai` client factory, API key format check, exponential backoff retry
 - `agents/` — `router.py`, `retriever.py`, `generator.py`, `orchestrator.py`
-- `ingestion/` — `loader.py` (PDF, DOCX, XLSX/XLS, PPTX, TXT) and `chunker.py` (sentence-aware + table chunking)
+- `ingestion/` — `loader.py` (PDF, DOCX, XLSX, PPTX, TXT) and `chunker.py` (sentence-aware + table chunking)
 - `vectordb/` — `milvus_client.py` (Milvus Lite dense cosine search + sanitized filter helpers) and `doc_registry.py` (JSON metadata store)
 - `data/samples/` — 10 sample manufacturing documents (PDF, DOCX, XLSX, PPTX, TXT)
 - `docs/system-design.pdf` — Earlier design snapshot (predates the Gemini-only v3 implementation; kept for reference)

@@ -34,7 +34,7 @@ from vectordb.milvus_client import get_milvus_client
 
 logger = get_logger("API")
 
-ALLOWED_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".txt"})
+ALLOWED_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx", ".pptx", ".txt"})
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 UPLOAD_DIR = Path(config.upload_dir)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -59,6 +59,8 @@ def sanitize_upload_filename(
 
     file_ext = Path(safe_name).suffix.lower()
     if file_ext not in allowed_extensions:
+        if file_ext == ".xls":
+            raise ValueError("Unsupported file type: .xls (please convert to .xlsx).")
         raise ValueError(f"Unsupported file type: {file_ext or '(none)'}")
 
     return safe_name
@@ -241,30 +243,37 @@ def query_stream(
     Events:
     - event: meta   — JSON with intent, citations (retrieved chunks), sub_queries
     - event: token  — streamed text chunk (raw_data, no JSON encoding)
+    - event: error  — JSON with detail when routing, retrieval, or streaming fails
     - event: done   — signals completion
     """
-    stream_ctx, text_stream = process_query_stream(
-        request.query, top_k=request.top_k, api_key=api_key
-    )
-    meta = {
-        "intent": stream_ctx.intent.value,
-        "sub_queries": stream_ctx.sub_queries or [],
-        "citations": [
-            {
-                "source_file": c.source_file,
-                "page_number": c.page_number,
-                "section": c.section,
-                "excerpt": c.excerpt,
-            }
-            for c in stream_ctx.citations
-        ],
-    }
-    yield ServerSentEvent(data=meta, event="meta")
+    try:
+        stream_ctx, text_stream = process_query_stream(
+            request.query, top_k=request.top_k, api_key=api_key
+        )
+        meta = {
+            "intent": stream_ctx.intent.value,
+            "sub_queries": stream_ctx.sub_queries or [],
+            "citations": [
+                {
+                    "source_file": c.source_file,
+                    "page_number": c.page_number,
+                    "section": c.section,
+                    "excerpt": c.excerpt,
+                }
+                for c in stream_ctx.citations
+            ],
+        }
+        yield ServerSentEvent(data=meta, event="meta")
 
-    for chunk in text_stream:
-        yield ServerSentEvent(raw_data=chunk, event="token")
+        for chunk in text_stream:
+            yield ServerSentEvent(raw_data=chunk, event="token")
 
-    yield ServerSentEvent(raw_data="[DONE]", event="done")
+        yield ServerSentEvent(raw_data="[DONE]", event="done")
+    except ValueError as exc:
+        yield ServerSentEvent(data={"detail": str(exc)}, event="error")
+    except Exception as exc:
+        logger.exception("Streaming query failed: %s", exc)
+        yield ServerSentEvent(data={"detail": "Internal streaming error."}, event="error")
 
 
 @app.post("/ingest", response_model=IngestResponse)
