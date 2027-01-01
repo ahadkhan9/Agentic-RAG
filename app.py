@@ -7,42 +7,29 @@ Features:
 - st.status for routing/retrieval progress
 - Professional design, no emoji clutter
 """
-import time
-import streamlit as st
-from pathlib import Path
+
+import hashlib
+import html
 import sys
+import time
+from pathlib import Path
+
+import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from agents.orchestrator import ingest_document
-from agents.router import route_query, QueryIntent
-from agents.retriever import (
-    retrieve_with_neighbors,
-    retrieve_for_summary,
-    retrieve_for_comparison,
-    retrieve_broad,
-    retrieve_for_multiple_queries,
-    build_context,
-)
-from agents.generator import (
-    stream_response,
-    stream_direct_response,
-    stream_summary,
-    stream_comparison,
-    stream_synthesis,
-    generate_clarification_request,
-    format_citations,
-    Citation,
-)
-from vectordb.doc_registry import (
-    list_documents as list_registered_docs,
-    find_doc_for_query,
-    clear_registry,
-)
-from vectordb.milvus_client import reset_milvus_client
+from agents.orchestrator import ingest_document, process_query_stream
+from api import ALLOWED_EXTENSIONS, resolve_safe_upload_path, sanitize_upload_filename
+from config import config
+from logger import get_logger
 from metrics import SessionMetrics
 from utils import validate_api_key
-from config import config
+from vectordb.doc_registry import clear_registry
+from vectordb.doc_registry import list_documents as list_registered_docs
+from vectordb.milvus_client import reset_milvus_client
+
+logger = get_logger("StreamlitApp")
+UPLOAD_DIR = Path(config.upload_dir)
 
 # Page config
 st.set_page_config(
@@ -57,7 +44,8 @@ st.set_page_config(
 # Custom CSS
 # ---------------------------------------------------------------------------
 
-st.markdown("""
+st.markdown(
+    """
 <style>
     .main-header {
         font-size: 1.6rem;
@@ -146,7 +134,9 @@ st.markdown("""
         margin-bottom: 0.5rem;
     }
 </style>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
 
 def init_session_state():
@@ -156,6 +146,7 @@ def init_session_state():
         "api_key": "",
         "authenticated": False,
         "metrics": SessionMetrics(),
+        "ingested_files": set(),
         "session_start": time.time(),
         "last_activity": time.time(),
     }
@@ -185,16 +176,21 @@ def touch_activity():
 # Landing Page
 # ---------------------------------------------------------------------------
 
+
 def render_landing_page():
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
         st.markdown('<div class="main-header">Knowledge Assistant</div>', unsafe_allow_html=True)
-        st.markdown('<div class="sub-header">Document Q&A — powered by Gemini</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="sub-header">Document Q&A — powered by Gemini</div>', unsafe_allow_html=True
+        )
         st.divider()
         st.markdown("#### Enter your Gemini API Key")
         st.caption("Your key stays in memory for this session only. Never stored on the server.")
         api_key_input = st.text_input(
-            "Gemini API Key", type="password", placeholder="AIza...",
+            "Gemini API Key",
+            type="password",
+            placeholder="AIza...",
             help="Get your key at https://aistudio.google.com/apikey",
             label_visibility="collapsed",
         )
@@ -213,10 +209,10 @@ def render_landing_page():
         st.divider()
         st.markdown(
             '<div class="security-note">'
-            'Your API key stays in browser session memory only.<br/>'
-            'Not stored in any database, file, or log.<br/>'
-            'Session ends when you close this tab.'
-            '</div>',
+            "Your API key stays in browser session memory only.<br/>"
+            "Not stored in any database, file, or log.<br/>"
+            "Session ends when you close this tab."
+            "</div>",
             unsafe_allow_html=True,
         )
         with st.expander("How to get a Gemini API key"):
@@ -231,6 +227,7 @@ def render_landing_page():
 # ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
+
 
 def render_sidebar():
     with st.sidebar:
@@ -248,31 +245,44 @@ def render_sidebar():
         # Upload
         st.markdown("### Upload")
         uploaded_file = st.file_uploader(
-            "Choose a file", type=["pdf", "docx", "xlsx", "pptx", "txt"],
+            "Choose a file",
+            type=["pdf", "docx", "xlsx", "pptx", "txt"],
             label_visibility="collapsed",
         )
         if uploaded_file:
-            file_size_mb = uploaded_file.size / (1024 * 1024)
+            file_bytes = uploaded_file.getvalue()
+            file_size_mb = len(file_bytes) / (1024 * 1024)
             if file_size_mb > config.max_upload_size_mb:
-                st.error(f"File too large ({file_size_mb:.1f} MB). Max: {config.max_upload_size_mb} MB")
+                st.error(
+                    f"File too large ({file_size_mb:.1f} MB). Max: {config.max_upload_size_mb} MB"
+                )
             else:
-                with st.spinner("Processing..."):
-                    temp_path = Path("data/uploads") / uploaded_file.name
-                    temp_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(temp_path, "wb") as f:
-                        f.write(uploaded_file.getvalue())
-                    try:
-                        stats = ingest_document(
-                            str(temp_path), api_key=st.session_state.api_key,
-                            metrics=st.session_state.metrics,
-                        )
-                        st.success(f"Indexed {stats['chunks_inserted']} chunks")
-                        if stats.get("summary"):
-                            st.info(stats['summary'][:200])
-                        st.session_state.documents_loaded = True
-                        touch_activity()
-                    except Exception as e:
-                        st.error(f"Error: {str(e)}")
+                try:
+                    safe_name = sanitize_upload_filename(uploaded_file.name, ALLOWED_EXTENSIONS)
+                    temp_path = resolve_safe_upload_path(UPLOAD_DIR, safe_name)
+                except ValueError as exc:
+                    st.error(f"Invalid file: {exc}")
+                else:
+                    file_key = (safe_name, hashlib.sha256(file_bytes).hexdigest())
+                    if file_key not in st.session_state.ingested_files:
+                        with st.spinner("Processing..."):
+                            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+                            temp_path.write_bytes(file_bytes)
+                            try:
+                                stats = ingest_document(
+                                    str(temp_path),
+                                    api_key=st.session_state.api_key,
+                                    metrics=st.session_state.metrics,
+                                )
+                                st.session_state.ingested_files.add(file_key)
+                                st.session_state.documents_loaded = True
+                                touch_activity()
+                                st.success(f"Indexed {stats['chunks_inserted']} chunks")
+                                if stats.get("summary"):
+                                    st.info(stats["summary"][:200])
+                            except Exception as exc:
+                                temp_path.unlink(missing_ok=True)
+                                st.error(f"Error: {exc}")
         st.divider()
 
         # Documents
@@ -280,12 +290,14 @@ def render_sidebar():
         docs = list_registered_docs()
         if docs:
             for doc in docs:
+                safe_filename = html.escape(doc.filename)
+                safe_summary = html.escape(doc.summary[:120])
                 st.markdown(
                     f'<div class="doc-card">'
-                    f'<div class="doc-name">{doc.filename}</div>'
-                    f'<div style="font-size:0.8rem;opacity:0.7;margin-bottom:4px">{doc.summary[:120]}...</div>'
+                    f'<div class="doc-name">{safe_filename}</div>'
+                    f'<div style="font-size:0.8rem;opacity:0.7;margin-bottom:4px">{safe_summary}...</div>'
                     f'<div class="doc-meta">{doc.chunk_count} chunks · {doc.total_chars:,} chars</div>'
-                    f'</div>',
+                    f"</div>",
                     unsafe_allow_html=True,
                 )
         else:
@@ -300,7 +312,7 @@ def render_sidebar():
             f'<div class="metric-card"><div class="metric-value">{m["queries"]}</div><div class="metric-label">Queries</div></div>'
             f'<div class="metric-card"><div class="metric-value">{m["docs_uploaded"]}</div><div class="metric-label">Docs</div></div>'
             f'<div class="metric-card"><div class="metric-value">{m["total_tokens"]:,}</div><div class="metric-label">Tokens</div></div>'
-            f'</div>',
+            f"</div>",
             unsafe_allow_html=True,
         )
         st.caption(f"LLM: {m['llm_input_tokens']:,} in / {m['llm_output_tokens']:,} out")
@@ -316,13 +328,23 @@ def render_sidebar():
                 sample_dir = Path("data/samples")
                 if sample_dir.exists():
                     loaded = 0
-                    for f in sample_dir.iterdir():
-                        if f.suffix.lower() in [".pdf", ".docx", ".xlsx", ".pptx", ".txt"]:
+                    failed = 0
+                    for sample_file in sample_dir.iterdir():
+                        if sample_file.suffix.lower() in ALLOWED_EXTENSIONS:
                             try:
-                                ingest_document(str(f), api_key=st.session_state.api_key, metrics=st.session_state.metrics)
+                                ingest_document(
+                                    str(sample_file),
+                                    api_key=st.session_state.api_key,
+                                    metrics=st.session_state.metrics,
+                                )
                                 loaded += 1
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                failed += 1
+                                logger.warning(
+                                    "Failed to load sample %s: %s", sample_file.name, exc
+                                )
+                    if failed:
+                        st.warning(f"Failed to load {failed} sample file(s).")
                     if loaded > 0:
                         st.success(f"Loaded {loaded}")
                         st.session_state.documents_loaded = True
@@ -333,10 +355,11 @@ def render_sidebar():
                     reset_milvus_client()
                     clear_registry()
                     st.session_state.messages = []
+                    st.session_state.ingested_files = set()
                     st.session_state.documents_loaded = False
                     st.rerun()
-                except Exception as e:
-                    st.error(str(e))
+                except Exception as exc:
+                    st.error(str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -358,16 +381,19 @@ def render_chat():
     """Chat fragment — only THIS reruns on new messages, not the whole page."""
 
     st.markdown('<div class="main-header">Knowledge Assistant</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header">Ask questions about your uploaded documents</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sub-header">Ask questions about your uploaded documents</div>',
+        unsafe_allow_html=True,
+    )
     st.divider()
 
     # Empty state
     if not st.session_state.messages:
         st.markdown(
             "**Upload a document** in the sidebar, then try:\n"
-            "- *\"Summarize this document\"*\n"
-            "- *\"How does X relate to Y?\"*\n"
-            "- *\"Compare sections A and B\"*"
+            '- *"Summarize this document"*\n'
+            '- *"How does X relate to Y?"*\n'
+            '- *"Compare sections A and B"*'
         )
 
     # Render chat history
@@ -377,8 +403,13 @@ def render_chat():
             if msg["role"] == "assistant":
                 intent_val = msg.get("intent", "")
                 if intent_val:
-                    label, css_class = INTENT_LABELS.get(intent_val, (intent_val, "intent-retrieval"))
-                    st.markdown(f'<span class="intent-badge {css_class}">{label}</span>', unsafe_allow_html=True)
+                    label, css_class = INTENT_LABELS.get(
+                        intent_val, (intent_val, "intent-retrieval")
+                    )
+                    st.markdown(
+                        f'<span class="intent-badge {css_class}">{html.escape(label)}</span>',
+                        unsafe_allow_html=True,
+                    )
                 if msg.get("citations"):
                     with st.expander("Sources"):
                         for i, cit in enumerate(msg["citations"], 1):
@@ -401,140 +432,33 @@ def render_chat():
             try:
                 api_key = st.session_state.api_key
                 metrics = st.session_state.metrics
-                metrics.record_query()
+                history = st.session_state.messages[:-1]
 
-                # Phase 1: Route + Retrieve (blocking — show status)
+                # Phase 1: Route + Retrieve (single-pass via orchestrator)
                 with st.status("Thinking...", expanded=False) as status:
-                    status.update(label="Analyzing query...")
-                    has_docs = bool(list_registered_docs())
-                    intent, queries, concepts = route_query(
-                        prompt, api_key=api_key, metrics=metrics, has_documents=has_docs,
+                    status.update(label="Routing and retrieving context...")
+                    sctx, text_stream = process_query_stream(
+                        prompt,
+                        api_key=api_key,
+                        metrics=metrics,
+                        chat_history=history,
                     )
-                    intent_val = intent.value
-                    label, css_class = INTENT_LABELS.get(intent_val, (intent_val, "intent-retrieval"))
+                    status.update(label="Done", state="complete")
 
-                    # Build retrieval context based on intent
-                    context = ""
-                    citations = []
-                    retrieval_results = []
-                    text_stream = None
+                intent_val = sctx.intent.value
+                label, css_class = INTENT_LABELS.get(intent_val, (intent_val, "intent-retrieval"))
+                citations = sctx.citations
 
-                    if intent == QueryIntent.CLARIFY:
-                        status.update(label="Done", state="complete")
+                st.markdown(
+                    f'<span class="intent-badge {css_class}">{html.escape(label)}</span>',
+                    unsafe_allow_html=True,
+                )
 
-                    elif intent == QueryIntent.DIRECT:
-                        status.update(label="Done", state="complete")
+                if sctx.sub_queries:
+                    st.caption(f"Sub-queries: {', '.join(sctx.sub_queries)}")
 
-                    elif intent == QueryIntent.SUMMARY:
-                        status.update(label="Retrieving document...")
-                        doc_meta = find_doc_for_query(prompt)
-                        if doc_meta:
-                            retrieval_results = retrieve_for_summary(doc_meta.doc_id, api_key=api_key)
-                            source_files = list(set(r.source_file for r in retrieval_results))
-                            citations = [Citation(source_file=f, page_number=None, section=None, excerpt="Full document") for f in source_files]
-                        else:
-                            retrieval_results = retrieve_broad(prompt, api_key=api_key, metrics=metrics)
-                            if retrieval_results:
-                                context, citations = build_context(retrieval_results)
-                        status.update(label="Done", state="complete")
-
-                    elif intent == QueryIntent.COMPARISON and len(concepts) >= 2:
-                        status.update(label="Retrieving for comparison...")
-                        results_a, results_b = retrieve_for_comparison(
-                            concepts[0], concepts[1], api_key=api_key, metrics=metrics,
-                        )
-                        ctx_a, cit_a = build_context(results_a)
-                        ctx_b, cit_b = build_context(results_b)
-                        context = f"CONCEPT A:\n{ctx_a}\n\nCONCEPT B:\n{ctx_b}"
-                        citations = cit_a + cit_b
-                        status.update(label="Done", state="complete")
-
-                    elif intent == QueryIntent.SYNTHESIS:
-                        status.update(label="Broad retrieval...")
-                        retrieval_results = retrieve_broad(prompt, api_key=api_key, metrics=metrics)
-                        if retrieval_results:
-                            context, citations = build_context(retrieval_results)
-                        status.update(label="Done", state="complete")
-
-                    else:
-                        # RETRIEVAL
-                        status.update(label="Searching documents...")
-                        if len(queries) > 1:
-                            retrieval_results = retrieve_for_multiple_queries(
-                                queries, top_k_per_query=5, api_key=api_key, metrics=metrics,
-                            )
-                        else:
-                            retrieval_results = retrieve_with_neighbors(
-                                prompt, top_k=10, api_key=api_key, metrics=metrics,
-                            )
-                        if retrieval_results:
-                            context, citations = build_context(retrieval_results)
-                        status.update(label="Done", state="complete")
-
-                # Show intent badge
-                st.markdown(f'<span class="intent-badge {css_class}">{label}</span>', unsafe_allow_html=True)
-
-                if queries and len(queries) > 1:
-                    st.caption(f"Sub-queries: {', '.join(queries)}")
-
-                # Phase 2: Stream the generation
-                if intent == QueryIntent.CLARIFY:
-                    full_text = generate_clarification_request(prompt)
-                    st.markdown(full_text)
-
-                elif intent == QueryIntent.DIRECT:
-                    full_text = st.write_stream(
-                        stream_direct_response(prompt, api_key=api_key, metrics=metrics)
-                    )
-
-                elif intent == QueryIntent.SUMMARY:
-                    if not retrieval_results:
-                        full_text = "No documents found. Please upload a document first."
-                        st.markdown(full_text)
-                    else:
-                        doc_meta = find_doc_for_query(prompt)
-                        full_text = st.write_stream(
-                            stream_summary(
-                                retrieval_results,
-                                doc_summary=getattr(doc_meta, 'summary', '') if doc_meta else '',
-                                query=prompt, api_key=api_key, metrics=metrics,
-                            )
-                        )
-
-                elif intent == QueryIntent.COMPARISON and len(concepts) >= 2:
-                    full_text = st.write_stream(
-                        stream_comparison(
-                            ctx_a, ctx_b, concepts[0], concepts[1],
-                            prompt, api_key=api_key, metrics=metrics,
-                        )
-                    )
-
-                elif intent == QueryIntent.SYNTHESIS:
-                    if not context:
-                        full_text = "No relevant information found."
-                        st.markdown(full_text)
-                    else:
-                        full_text = st.write_stream(
-                            stream_synthesis(
-                                context, prompt,
-                                chat_history=st.session_state.messages,
-                                api_key=api_key, metrics=metrics,
-                            )
-                        )
-
-                else:
-                    # RETRIEVAL
-                    if not retrieval_results:
-                        full_text = "I couldn't find relevant information. Please try rephrasing or upload more documents."
-                        st.markdown(full_text)
-                    else:
-                        full_text = st.write_stream(
-                            stream_response(
-                                query=prompt, context=context, citations=citations,
-                                chat_history=st.session_state.messages,
-                                api_key=api_key, metrics=metrics,
-                            )
-                        )
+                # Phase 2: Stream the response
+                full_text = st.write_stream(text_stream)
 
                 # Show sources
                 if citations:
@@ -548,27 +472,37 @@ def render_chat():
                             st.caption(f"{i}. {' · '.join(parts)}")
 
                 # Save to history
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": full_text if isinstance(full_text, str) else str(full_text),
-                    "citations": [
-                        {"source_file": c.source_file, "page_number": c.page_number,
-                         "section": c.section, "excerpt": c.excerpt}
-                        for c in citations
-                    ],
-                    "intent": intent_val,
-                })
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": full_text if isinstance(full_text, str) else str(full_text),
+                        "citations": [
+                            {
+                                "source_file": c.source_file,
+                                "page_number": c.page_number,
+                                "section": c.section,
+                                "excerpt": c.excerpt,
+                            }
+                            for c in citations
+                        ],
+                        "intent": intent_val,
+                    }
+                )
 
-            except Exception as e:
-                error_msg = str(e)
+            except Exception as exc:
+                error_msg = str(exc)
                 if "api" in error_msg.lower() and "key" in error_msg.lower():
                     display_error = "API key error. Please check your key."
                 else:
                     display_error = f"Error: {error_msg[:200]}"
                 st.error(display_error)
-                st.session_state.messages.append({
-                    "role": "assistant", "content": display_error, "citations": [],
-                })
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": display_error,
+                        "citations": [],
+                    }
+                )
 
 
 def main():

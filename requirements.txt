@@ -1,23 +1,22 @@
 # Core Framework
 fastapi>=0.135.0
-uvicorn[standard]>=0.27.0
-streamlit>=1.30.0
-pydantic>=2.0.0
-python-dotenv>=1.0.0
-python-multipart>=0.0.9
-aiofiles>=23.0.0
+uvicorn[standard]>=0.34.0
+streamlit>=1.42.0
+pydantic>=2.10.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.20
 
-# LLM (Gemini API — lightweight SDK, no ADK overhead)
+# LLM & Embeddings (Gemini API)
 google-genai>=1.0.0
 
-# Vector Database (embedded, file-based)
-pymilvus[milvus_lite]>=2.4.0
+# Vector Database (embedded Milvus Lite)
+pymilvus[milvus_lite]>=2.5.0
 setuptools<72
 
 # Document Processing
-PyMuPDF>=1.24.0
-python-docx>=1.1.0
-openpyxl>=3.1.0
-python-pptx>=1.0.0
-pandas>=2.0.0
+PyMuPDF>=1.25.0
+python-docx>=1.1.2
+openpyxl>=3.1.5
+python-pptx>=1.0.2
+pandas>=2.2.0
 tabulate>=0.9.0

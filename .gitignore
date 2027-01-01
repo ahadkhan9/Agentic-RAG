@@ -3,6 +3,13 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Packaging & test caches
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
 # Environment
 .env
 .venv/
@@ -19,9 +26,11 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# Project specific
+# Runtime data
 data/uploads/*
 !data/uploads/.gitkeep
+data/doc_registry.json
+data/doc_registry.json.tmp
 *.log
 logs/
 

@@ -5,9 +5,10 @@ Common functions used across agents — LLM client, retry logic, API key managem
 Supports optional SessionMetrics for token tracking.
 Supports streaming via Gemini's generate_content_stream().
 """
-import time
+
 import re
-from typing import Optional, Generator
+import time
+from typing import Generator, Optional
 
 from google import genai
 
@@ -35,13 +36,16 @@ def sanitize_api_key(api_key: str) -> str:
     """Strip whitespace and validate format."""
     cleaned = api_key.strip()
     if not validate_api_key(cleaned):
-        raise ValueError("Invalid Gemini API key format. Keys start with 'AIza' and are 39 characters.")
+        raise ValueError(
+            "Invalid Gemini API key format. Keys start with 'AIza' and are 39 characters."
+        )
     return cleaned
 
 
 # ---------------------------------------------------------------------------
 # Gemini Client
 # ---------------------------------------------------------------------------
+
 
 def get_gemini_client(api_key: Optional[str] = None) -> genai.Client:
     """Create a Gemini client using the provided or default API key."""
@@ -57,6 +61,7 @@ def get_gemini_client(api_key: Optional[str] = None) -> genai.Client:
 # Retry Logic
 # ---------------------------------------------------------------------------
 
+
 def call_with_retry(func, max_retries: int = 3, base_delay: float = 1.0):
     """Call a function with exponential backoff retry for transient API errors."""
     last_error = None
@@ -71,7 +76,7 @@ def call_with_retry(func, max_retries: int = 3, base_delay: float = 1.0):
                 for code in ("503", "429", "temporarily", "overloaded", "deadline")
             )
             if retryable:
-                delay = base_delay * (2 ** attempt)
+                delay = base_delay * (2**attempt)
                 logger.warning(
                     f"API error (attempt {attempt + 1}/{max_retries}), "
                     f"retrying in {delay}s: {str(e)[:100]}"
@@ -85,6 +90,7 @@ def call_with_retry(func, max_retries: int = 3, base_delay: float = 1.0):
 # ---------------------------------------------------------------------------
 # LLM Call — blocking (returns full text)
 # ---------------------------------------------------------------------------
+
 
 def call_gemini(
     prompt: str,
@@ -105,12 +111,13 @@ def call_gemini(
     if metrics is not None:
         metrics.record_llm_call(response, input_chars=len(prompt))
 
-    return response.text
+    return response.text or ""
 
 
 # ---------------------------------------------------------------------------
 # LLM Call — streaming (yields text chunks)
 # ---------------------------------------------------------------------------
+
 
 def call_gemini_stream(
     prompt: str,

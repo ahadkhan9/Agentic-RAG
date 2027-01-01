@@ -4,8 +4,8 @@ Session-scoped Token Usage Metrics
 Tracks per-session: embedding tokens, LLM tokens (input/output),
 API call counts, and cost estimates.
 """
-from dataclasses import dataclass, field
-from typing import Optional
+
+from dataclasses import dataclass
 
 
 @dataclass
@@ -36,9 +36,7 @@ class SessionMetrics:
             # Fallback: estimate ~4 chars per token
             self.llm_input_tokens += input_chars // 4
 
-    def record_embedding_call(
-        self, text_count: int, char_count: int
-    ) -> None:
+    def record_embedding_call(self, text_count: int, char_count: int) -> None:
         """Record an embedding API call."""
         self.embed_calls += 1
         self.embed_tokens += char_count // 4  # ~4 chars per token
