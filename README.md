@@ -30,8 +30,8 @@ An intelligent document Q&A system built for manufacturing environments. Upload 
 ### 1. Clone and Setup
 
 ```bash
-git clone https://github.com/yourusername/agentic-rag.git
-cd agentic-rag
+git clone https://github.com/ahadkhan9/Agentic-RAG.git
+cd Agentic-RAG
 
 # Create virtual environment
 python -m venv venv
@@ -144,5 +144,3 @@ Try these with the sample data:
 ## 📝 License
 
 MIT License
-
-hello from claw
